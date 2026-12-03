@@ -54,7 +54,7 @@ function run() {
             const email = core.getInput('email');
             const username = core.getInput('username');
             const npmrcPath = core.getInput('npmrc-path');
-            const deployKey = process.env['GIT_DEPLOY_KEY'] || null;
+            const githubToken = process.env['GITHUB_TOKEN'] || null;
             const token = process.env['AUTH_TOKEN_STRING'] || null;
             if (!post) {
                 let npmrcExists = false;
@@ -66,7 +66,7 @@ function run() {
                 catch (_a) {
                     /* NOOP */
                 }
-                yield (0, setup_npm_publish_1.setupNpmPublish)(email, username, deployKey, token, npmrcPath, npmrcExists);
+                yield (0, setup_npm_publish_1.setupNpmPublish)(email, username, githubToken, token, npmrcPath, npmrcExists);
             }
             else {
                 let npmrcInGitExcluded = false;
@@ -130,44 +130,15 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.cleanupNpmPublish = exports.setupNpmPublish = exports.updateNpmrc = exports.npmSet = exports.sshKeyscan = exports.getSshPath = exports.getEnv = void 0;
+exports.cleanupNpmPublish = exports.setupNpmPublish = exports.updateNpmrc = exports.npmSet = exports.authHeader = void 0;
 const core = __importStar(__nccwpck_require__(2186));
 const exec = __importStar(__nccwpck_require__(1514));
 const path = __importStar(__nccwpck_require__(1017));
-const process = __importStar(__nccwpck_require__(7282));
 const fs_1 = __nccwpck_require__(7147);
-function getEnv(name) {
-    const value = process.env[name];
-    if (value === undefined) {
-        throw new Error(`No ${name} environment variable set`);
-    }
-    return value;
+function authHeader(githubToken) {
+    return `basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`;
 }
-exports.getEnv = getEnv;
-function getSshPath(name) {
-    const temp = getEnv('RUNNER_TEMP');
-    return path.join(temp, 'setup-npm-publish-action', name);
-}
-exports.getSshPath = getSshPath;
-function sshKeyscan() {
-    return __awaiter(this, void 0, void 0, function* () {
-        let stderr = '';
-        let stdout = '';
-        const options = {};
-        options.listeners = {
-            stdout: (data) => {
-                stdout += data.toString();
-            },
-            stderr: (data) => {
-                stderr += data.toString();
-            }
-        };
-        yield exec.exec('ssh-keyscan', ['-t', 'rsa', 'github.com'], options);
-        core.info(`Stderr from ssh-keyscan: ${stderr}`);
-        return stdout;
-    });
-}
-exports.sshKeyscan = sshKeyscan;
+exports.authHeader = authHeader;
 function npmSet(cwd, key, value) {
     return __awaiter(this, void 0, void 0, function* () {
         const options = { cwd };
@@ -202,12 +173,8 @@ function updateNpmrc(npmrcPath, contents) {
     });
 }
 exports.updateNpmrc = updateNpmrc;
-function setupNpmPublish(email, username, deployKey, token, npmrcPath, npmrcDidExist) {
+function setupNpmPublish(email, username, githubToken, token, npmrcPath, npmrcDidExist) {
     return __awaiter(this, void 0, void 0, function* () {
-        const keyPath = getSshPath('id_rsa');
-        const knownHostsPath = getSshPath('known_hosts');
-        const sshDir = path.dirname(keyPath);
-        yield fs_1.promises.mkdir(sshDir, { recursive: true });
         yield updateNpmrc(npmrcPath, token);
         core.info(`Marking ${npmrcPath} as unmodified to avoid committing the keys`);
         if (npmrcDidExist) {
@@ -224,40 +191,28 @@ function setupNpmPublish(email, username, deployKey, token, npmrcPath, npmrcDidE
                 core.info('The .git folder does not exist');
             }
         }
-        if (deployKey) {
-            core.info(`Writing deploy key to ${keyPath}`);
-            yield fs_1.promises.writeFile(keyPath, `${deployKey}\n`, { mode: 0o400 });
-            core.info('Running ssh-keyscan for github.com');
-            const githubKey = yield sshKeyscan();
-            yield fs_1.promises.writeFile(knownHostsPath, githubKey);
+        if (githubToken) {
             core.info('Setting up git config for commit user');
             yield exec.exec('git', ['config', 'user.email', email]);
             yield exec.exec('git', ['config', 'user.name', username]);
-            core.info('Setting up git config for ssh command');
-            const sshCommand = `ssh -i ${sshDir}/id_rsa -o UserKnownHostsFile=${sshDir}/known_hosts`;
-            yield exec.exec('git', ['config', 'core.sshCommand', sshCommand]);
-            core.info('Setting git remote url');
-            const repoFullName = process.env['GITHUB_REPOSITORY'];
-            const origin = `git@github.com:${repoFullName}.git`;
-            yield exec.exec('git', ['remote', 'set-url', 'origin', origin]);
+            core.info('Setting up git config for token authentication');
+            yield exec.exec('git', [
+                'config',
+                'http.https://github.com/.extraheader',
+                `AUTHORIZATION: ${authHeader(githubToken)}`
+            ]);
         }
         else {
-            core.saveState('skipGitDeployKey', 'true');
-            core.info('skipping git setup: GIT_DEPLOY_KEY not provided');
+            core.saveState('skipGitToken', 'true');
+            core.info('skipping git setup: GITHUB_TOKEN not provided');
         }
     });
 }
 exports.setupNpmPublish = setupNpmPublish;
 function cleanupNpmPublish(npmrcPath, npmrcInGitExcluded) {
     return __awaiter(this, void 0, void 0, function* () {
-        const gitDeploySkipped = core.getState('skipGitDeployKey') === 'true';
+        const gitTokenSkipped = core.getState('skipGitToken') === 'true';
         core.info('Shredding files containing secrets');
-        if (!gitDeploySkipped) {
-            const keyPath = getSshPath('id_rsa');
-            const knownHosts = getSshPath('known_hosts');
-            yield exec.exec('shred', ['-zuf', keyPath]);
-            yield exec.exec('shred', ['-zuf', knownHosts]);
-        }
         let isGitRepo = true;
         try {
             yield exec.exec('git', ['rev-parse', '--is-inside-work-tree']);
@@ -273,15 +228,15 @@ function cleanupNpmPublish(npmrcPath, npmrcInGitExcluded) {
             yield exec.exec('git', ['update-index', '--no-assume-unchanged', npmrcPath]);
             yield exec.exec('git', ['checkout', '--', npmrcPath]);
         }
-        if (isGitRepo && !gitDeploySkipped) {
+        if (isGitRepo && !gitTokenSkipped) {
             core.info('Unsetting git config');
             yield exec.exec('git', ['config', '--unset', 'user.email']);
             yield exec.exec('git', ['config', '--unset', 'user.name']);
-            yield exec.exec('git', ['config', '--unset', 'core.sshCommand']);
-            core.info('Resetting git remote url');
-            const repoFullName = process.env['GITHUB_REPOSITORY'];
-            const origin = `https://github.com/${repoFullName}`;
-            yield exec.exec('git', ['remote', 'set-url', 'origin', origin]);
+            yield exec.exec('git', [
+                'config',
+                '--unset',
+                'http.https://github.com/.extraheader'
+            ]);
         }
     });
 }
@@ -26585,14 +26540,6 @@ module.exports = require("path");
 
 "use strict";
 module.exports = require("perf_hooks");
-
-/***/ }),
-
-/***/ 7282:
-/***/ ((module) => {
-
-"use strict";
-module.exports = require("process");
 
 /***/ }),
 
