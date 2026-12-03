@@ -14,7 +14,7 @@ async function run(): Promise<void> {
     const email: string = core.getInput('email')
     const username: string = core.getInput('username')
     const npmrcPath: string = core.getInput('npmrc-path')
-    const deployKey: string | null = process.env['GIT_DEPLOY_KEY'] || null
+    const githubToken: string | null = process.env['GITHUB_TOKEN'] || null
     const token: string | null = process.env['AUTH_TOKEN_STRING'] || null
 
     if (!post) {
@@ -30,7 +30,7 @@ async function run(): Promise<void> {
       await setupNpmPublish(
         email,
         username,
-        deployKey,
+        githubToken,
         token,
         npmrcPath,
         npmrcExists

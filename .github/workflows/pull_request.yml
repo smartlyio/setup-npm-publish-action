@@ -53,7 +53,7 @@ jobs:
     - name: Test executing the action
       uses: ./
       env:
-        GIT_DEPLOY_KEY: not-a-real-key
+        GITHUB_TOKEN: not-a-real-token
         AUTH_TOKEN_STRING: |
           email = devops@smartly.io
       with:
@@ -61,21 +61,13 @@ jobs:
         username: ${{ env.USERNAME_INPUT }}
     - run: |
         set -u
-        cat "$RUNNER_TEMP/setup-npm-publish-action/id_rsa"
-        echo
         git config user.name
         git config user.email
-        git remote get-url origin
-        git config core.sshCommand
-        grep '^github\.com' "$RUNNER_TEMP/setup-npm-publish-action/known_hosts"
+        git config "http.https://github.com/.extraheader"
 
-        [[ "$(cat "$RUNNER_TEMP/setup-npm-publish-action/id_rsa")" == "not-a-real-key" ]]
         [[ "$(git config user.name)" == "${{ env.USERNAME_INPUT }}" ]]
         [[ "$(git config user.email)" == "${{ env.EMAIL_INPUT }}" ]]
-        [[ "$(git remote get-url origin)" == "git@github.com:$GITHUB_REPOSITORY.git" ]]
-
-        # Just check that it is altered from default
-        [[ "$(git config core.sshCommand)" == *UserKnownHostsFile* ]]
+        [[ "$(git config "http.https://github.com/.extraheader")" == "AUTHORIZATION: basic $(printf 'x-access-token:not-a-real-token' | base64 -w0)" ]]
 
   test-cleanup-non-repo:
     runs-on: ubuntu-24.04
@@ -100,7 +92,7 @@ jobs:
     - name: Test executing the action
       uses: ./
       env:
-        GIT_DEPLOY_KEY: not-a-real-key
+        GITHUB_TOKEN: not-a-real-token
         AUTH_TOKEN_STRING: |
           email = devops@smartly.io
       with:
@@ -108,21 +100,13 @@ jobs:
         username: ${{ env.USERNAME_INPUT }}
     - run: |
         set -u
-        cat "$RUNNER_TEMP/setup-npm-publish-action/id_rsa"
-        echo
         git config user.name
         git config user.email
-        git remote get-url origin
-        git config core.sshCommand
-        grep '^github\.com' "$RUNNER_TEMP/setup-npm-publish-action/known_hosts"
+        git config "http.https://github.com/.extraheader"
 
-        [[ "$(cat "$RUNNER_TEMP/setup-npm-publish-action/id_rsa")" == "not-a-real-key" ]]
         [[ "$(git config user.name)" == "${{ env.USERNAME_INPUT }}" ]]
         [[ "$(git config user.email)" == "${{ env.EMAIL_INPUT }}" ]]
-        [[ "$(git remote get-url origin)" == "git@github.com:$GITHUB_REPOSITORY.git" ]]
-
-        # Just check that it is altered from default
-        [[ "$(git config core.sshCommand)" == *UserKnownHostsFile* ]]
+        [[ "$(git config "http.https://github.com/.extraheader")" == "AUTHORIZATION: basic $(printf 'x-access-token:not-a-real-token' | base64 -w0)" ]]
     - run: rm -rf .git
 
   test-missing-npmrc:
@@ -153,7 +137,7 @@ jobs:
     - name: Test executing the action
       uses: ./
       env:
-        GIT_DEPLOY_KEY: not-a-real-key
+        GITHUB_TOKEN: not-a-real-token
         AUTH_TOKEN_STRING: |
           email = devops@smartly.io
       with:
@@ -161,21 +145,13 @@ jobs:
         username: ${{ env.USERNAME_INPUT }}
     - run: |
         set -u
-        cat "$RUNNER_TEMP/setup-npm-publish-action/id_rsa"
-        echo
         git config user.name
         git config user.email
-        git remote get-url origin
-        git config core.sshCommand
-        grep '^github\.com' "$RUNNER_TEMP/setup-npm-publish-action/known_hosts"
+        git config "http.https://github.com/.extraheader"
 
-        [[ "$(cat "$RUNNER_TEMP/setup-npm-publish-action/id_rsa")" == "not-a-real-key" ]]
         [[ "$(git config user.name)" == "${{ env.USERNAME_INPUT }}" ]]
         [[ "$(git config user.email)" == "${{ env.EMAIL_INPUT }}" ]]
-        [[ "$(git remote get-url origin)" == "git@github.com:$GITHUB_REPOSITORY.git" ]]
-
-        # Just check that it is altered from default
-        [[ "$(git config core.sshCommand)" == *UserKnownHostsFile* ]]
+        [[ "$(git config "http.https://github.com/.extraheader")" == "AUTHORIZATION: basic $(printf 'x-access-token:not-a-real-token' | base64 -w0)" ]]
 
   release:
     runs-on: ubuntu-24.04

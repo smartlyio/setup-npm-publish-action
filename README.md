@@ -1,7 +1,7 @@
 
 # setup-npm-publish-action
 
-Action to setup npm and git for npm publish. It appends authentication tokens to local .npmrc file and configures git access so it can commit and push to branches. Git with SSH authentication is used so that it is possible to push to protected branches.
+Action to setup npm and git for npm publish. It appends authentication tokens to local .npmrc file and configures git access so it can commit and push to branches. Git authenticates over HTTPS using a GitHub token, so the token needs permissions to push/open PRs (`contents: write`, `pull-requests: write`), not push access to protected branches directly.
 
 ## Inputs
 
@@ -15,7 +15,7 @@ Action to setup npm and git for npm publish. It appends authentication tokens to
 
 | Variable          | Required  | Description
 |-------------------|-----------|-------------------------------------------------------------|
-| GIT_DEPLOY_KEY    | yes       | RSA key to authenticate to git repository                   |
+| GITHUB_TOKEN      | no        | Token to authenticate to the git repository over HTTPS. If omitted, git config is skipped (npm-only usage). |
 | AUTH_TOKEN_STRING | no        | Authentication string that is injected to local .npmrc file |
 
 
@@ -29,5 +29,5 @@ The action is used as follows:
     AUTH_TOKEN_STRING: |
       registry = https://myregistry.io/artifactory/api/npm/npm/
       //myregistry.io/artifactory/api/npm/npm/:_authToken=${{ secrets.NPM_TOKEN }}
-    GIT_DEPLOY_KEY: ${{ secrets.GIT_DEPLOY_KEY }}
+    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
