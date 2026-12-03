@@ -4,6 +4,8 @@ import * as exec from '@actions/exec'
 import * as path from 'path'
 import {constants, promises as fs} from 'fs'
 
+const GIT_EXTRAHEADER_KEY = 'http.https://github.com/.extraheader'
+
 export function authHeader(githubToken: string): string {
   return `basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`
 }
@@ -84,12 +86,24 @@ export async function setupNpmPublish(
     await exec.exec('git', ['config', 'user.email', email])
     await exec.exec('git', ['config', 'user.name', username])
 
-    core.info('Setting up git config for token authentication')
-    await exec.exec('git', [
-      'config',
-      'http.https://github.com/.extraheader',
-      `AUTHORIZATION: ${authHeader(githubToken)}`
-    ])
+    // actions/checkout already persists its own extraheader in an included config file.
+    // Git sends every value, so a second Authorization header makes GitHub reject the push with 400.
+    const headerExists =
+      (await exec.exec('git', ['config', '--get', GIT_EXTRAHEADER_KEY], {
+        ignoreReturnCode: true
+      })) === 0
+    if (headerExists) {
+      core.info(
+        'git extraheader already set (e.g. by actions/checkout); not adding another'
+      )
+    } else {
+      core.info('Setting up git config for token authentication')
+      await exec.exec('git', [
+        'config',
+        GIT_EXTRAHEADER_KEY,
+        `AUTHORIZATION: ${authHeader(githubToken)}`
+      ])
+    }
   } else {
     core.saveState('skipGitToken', 'true')
     core.info('skipping git setup: GITHUB_TOKEN not provided')
@@ -123,10 +137,9 @@ export async function cleanupNpmPublish(
     core.info('Unsetting git config')
     await exec.exec('git', ['config', '--unset', 'user.email'])
     await exec.exec('git', ['config', '--unset', 'user.name'])
-    await exec.exec('git', [
-      'config',
-      '--unset',
-      'http.https://github.com/.extraheader'
-    ])
+    // Ignore the exit code: nothing to unset when the header came from actions/checkout
+    await exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
+      ignoreReturnCode: true
+    })
   }
 }

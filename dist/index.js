@@ -135,6 +135,7 @@ const core = __importStar(__nccwpck_require__(2186));
 const exec = __importStar(__nccwpck_require__(1514));
 const path = __importStar(__nccwpck_require__(1017));
 const fs_1 = __nccwpck_require__(7147);
+const GIT_EXTRAHEADER_KEY = 'http.https://github.com/.extraheader';
 function authHeader(githubToken) {
     return `basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`;
 }
@@ -195,12 +196,22 @@ function setupNpmPublish(email, username, githubToken, token, npmrcPath, npmrcDi
             core.info('Setting up git config for commit user');
             yield exec.exec('git', ['config', 'user.email', email]);
             yield exec.exec('git', ['config', 'user.name', username]);
-            core.info('Setting up git config for token authentication');
-            yield exec.exec('git', [
-                'config',
-                'http.https://github.com/.extraheader',
-                `AUTHORIZATION: ${authHeader(githubToken)}`
-            ]);
+            // actions/checkout already persists its own extraheader in an included config file.
+            // Git sends every value, so a second Authorization header makes GitHub reject the push with 400.
+            const headerExists = (yield exec.exec('git', ['config', '--get', GIT_EXTRAHEADER_KEY], {
+                ignoreReturnCode: true
+            })) === 0;
+            if (headerExists) {
+                core.info('git extraheader already set (e.g. by actions/checkout); not adding another');
+            }
+            else {
+                core.info('Setting up git config for token authentication');
+                yield exec.exec('git', [
+                    'config',
+                    GIT_EXTRAHEADER_KEY,
+                    `AUTHORIZATION: ${authHeader(githubToken)}`
+                ]);
+            }
         }
         else {
             core.saveState('skipGitToken', 'true');
@@ -232,11 +243,10 @@ function cleanupNpmPublish(npmrcPath, npmrcInGitExcluded) {
             core.info('Unsetting git config');
             yield exec.exec('git', ['config', '--unset', 'user.email']);
             yield exec.exec('git', ['config', '--unset', 'user.name']);
-            yield exec.exec('git', [
-                'config',
-                '--unset',
-                'http.https://github.com/.extraheader'
-            ]);
+            // Ignore the exit code: nothing to unset when the header came from actions/checkout
+            yield exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
+                ignoreReturnCode: true
+            });
         }
     });
 }

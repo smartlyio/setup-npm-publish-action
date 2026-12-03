@@ -258,7 +258,7 @@ email = test@example.com # more comments
       )
 
       const mockExec = mocked(exec)
-      expect(mockExec.mock.calls.length).toEqual(5)
+      expect(mockExec.mock.calls.length).toEqual(6)
 
       expect(mockExec.mock.calls[0]).toEqual([
         'npm',
@@ -286,12 +286,42 @@ email = test@example.com # more comments
       ])
       expect(mockExec.mock.calls[4]).toEqual([
         'git',
+        ['config', '--get', 'http.https://github.com/.extraheader'],
+        expect.objectContaining({ignoreReturnCode: true})
+      ])
+      expect(mockExec.mock.calls[5]).toEqual([
+        'git',
         [
           'config',
           'http.https://github.com/.extraheader',
           `AUTHORIZATION: ${authHeader(githubToken)}`
         ]
       ])
+    })
+
+    test('does not add a second extraheader when actions/checkout already set one', async () => {
+      const repository = path.join(runnerTempDir as string, 'repo')
+      await fs.mkdir(repository, {recursive: true})
+      process.chdir(repository)
+      await fs.writeFile('.npmrc', '')
+
+      const mockExec = mocked(exec)
+      // `git config --get` exits 0 when the header exists in any config scope
+      mockExec.mockResolvedValue(0)
+
+      await setupNpmPublish(
+        'user@example.com',
+        'Example User',
+        'definitely a github token',
+        null,
+        '.npmrc',
+        true
+      )
+
+      const configKeys = mockExec.mock.calls
+        .filter(([, args]) => args?.[0] === 'config' && args?.[1] !== '--get')
+        .map(([, args]) => args?.[1])
+      expect(configKeys).toEqual(['user.email', 'user.name'])
     })
 
     test('null npm token', async () => {
@@ -315,7 +345,7 @@ email = test@example.com # more comments
       )
 
       const mockExec = mocked(exec)
-      expect(mockExec.mock.calls.length).toEqual(4)
+      expect(mockExec.mock.calls.length).toEqual(5)
 
       expect(mockExec.mock.calls[0]).toEqual([
         'git',
@@ -330,6 +360,11 @@ email = test@example.com # more comments
         ['config', 'user.name', username]
       ])
       expect(mockExec.mock.calls[3]).toEqual([
+        'git',
+        ['config', '--get', 'http.https://github.com/.extraheader'],
+        expect.objectContaining({ignoreReturnCode: true})
+      ])
+      expect(mockExec.mock.calls[4]).toEqual([
         'git',
         [
           'config',
@@ -440,7 +475,7 @@ email = test@example.com # more comments
       )
 
       const mockExec = mocked(exec)
-      expect(mockExec.mock.calls.length).toEqual(5)
+      expect(mockExec.mock.calls.length).toEqual(6)
 
       expect(mockExec.mock.calls[0]).toEqual([
         'npm',
@@ -467,6 +502,11 @@ email = test@example.com # more comments
         ['config', 'user.name', username]
       ])
       expect(mockExec.mock.calls[4]).toEqual([
+        'git',
+        ['config', '--get', 'http.https://github.com/.extraheader'],
+        expect.objectContaining({ignoreReturnCode: true})
+      ])
+      expect(mockExec.mock.calls[5]).toEqual([
         'git',
         [
           'config',
@@ -510,7 +550,8 @@ email = test@example.com # more comments
       ])
       expect(mockExec.mock.calls[6]).toEqual([
         'git',
-        ['config', '--unset', 'http.https://github.com/.extraheader']
+        ['config', '--unset', 'http.https://github.com/.extraheader'],
+        expect.objectContaining({ignoreReturnCode: true})
       ])
     })
 
