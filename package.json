@@ -1,6 +1,6 @@
 {
   "name": "setup-npm-publish-action",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "Sets up npm tokens for publishing packages.",
   "main": "lib/main.js",
