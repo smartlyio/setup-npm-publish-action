@@ -5,9 +5,14 @@ import * as path from 'path'
 import {constants, promises as fs} from 'fs'
 
 const GIT_EXTRAHEADER_KEY = 'http.https://github.com/.extraheader'
+const SENSITIVE_NPM_KEY = /(^|:)(_?authToken|_?auth|_?password|otp)$/i
+
+function encodeGitBasicCredential(githubToken: string): string {
+  return Buffer.from(`x-access-token:${githubToken}`).toString('base64')
+}
 
 export function authHeader(githubToken: string): string {
-  return `basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`
+  return `basic ${encodeGitBasicCredential(githubToken)}`
 }
 
 export async function npmSet(
@@ -15,7 +20,11 @@ export async function npmSet(
   key: string,
   value: string
 ): Promise<void> {
-  const options = {cwd}
+  const trimmedValue = value.trim()
+  if (trimmedValue && SENSITIVE_NPM_KEY.test(key.trim())) {
+    core.setSecret(trimmedValue)
+  }
+  const options = {cwd, silent: true}
 
   await exec.exec(
     'npm',
@@ -65,6 +74,11 @@ export async function setupNpmPublish(
   npmrcPath: string,
   npmrcDidExist: boolean
 ): Promise<void> {
+  if (githubToken) {
+    core.setSecret(githubToken)
+    core.setSecret(encodeGitBasicCredential(githubToken))
+  }
+
   await updateNpmrc(npmrcPath, token)
 
   core.info(`Marking ${npmrcPath} as unmodified to avoid committing the keys`)
@@ -90,7 +104,8 @@ export async function setupNpmPublish(
     // Git sends every value, so a second Authorization header makes GitHub reject the push with 400.
     const headerExists =
       (await exec.exec('git', ['config', '--get', GIT_EXTRAHEADER_KEY], {
-        ignoreReturnCode: true
+        ignoreReturnCode: true,
+        silent: true
       })) === 0
     if (headerExists) {
       core.info(
@@ -98,11 +113,15 @@ export async function setupNpmPublish(
       )
     } else {
       core.info('Setting up git config for token authentication')
-      await exec.exec('git', [
-        'config',
-        GIT_EXTRAHEADER_KEY,
-        `AUTHORIZATION: ${authHeader(githubToken)}`
-      ])
+      await exec.exec(
+        'git',
+        [
+          'config',
+          GIT_EXTRAHEADER_KEY,
+          `AUTHORIZATION: ${authHeader(githubToken)}`
+        ],
+        {silent: true}
+      )
     }
   } else {
     core.saveState('skipGitToken', 'true')

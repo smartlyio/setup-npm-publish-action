@@ -1,5 +1,5 @@
 // import {core} from '@actions/core';
-import {getState, warning} from '@actions/core'
+import {getState, setSecret, warning} from '@actions/core'
 import {exec} from '@actions/exec'
 import * as fssync from 'fs'
 import {promises as fs} from 'fs'
@@ -17,7 +17,8 @@ jest.mock('@actions/core', () => ({
   info: jest.fn(),
   warning: jest.fn(),
   saveState: jest.fn(),
-  getState: jest.fn()
+  getState: jest.fn(),
+  setSecret: jest.fn()
 }))
 
 jest.mock('@actions/exec', () => ({
@@ -233,6 +234,43 @@ email = test@example.com # more comments
 
       matchNpmrcOptions(options, npmrcContent)
     })
+
+    test('Masks auth values and silences npm config set', async () => {
+      const repository = path.join(runnerTempDir as string, 'repo')
+      const npmrcPath = path.join(repository, '.npmrc')
+      await fs.mkdir(repository, {recursive: true})
+      process.chdir(repository)
+      await fs.writeFile(npmrcPath, '')
+
+      const contents = `
+registry = https://artifactor.ee/registry
+email = ci@example.com
+always-auth = true
+//artifactor.ee/registry/:_authToken = npm-secret-token
+//artifactor.ee/registry/:_auth = dXNlcjpwYXNz
+//artifactor.ee/registry/:_password = cGFzc3dvcmQ=
+password = legacy-pass
+otp = 123456
+`
+
+      await updateNpmrc(npmrcPath, contents)
+
+      const mockSetSecret = mocked(setSecret)
+      expect(mockSetSecret.mock.calls).toEqual([
+        ['npm-secret-token'],
+        ['dXNlcjpwYXNz'],
+        ['cGFzc3dvcmQ='],
+        ['legacy-pass'],
+        ['123456']
+      ])
+
+      const mockExec = mocked(exec)
+      for (const [, , options] of mockExec.mock.calls) {
+        expect(options).toEqual(
+          expect.objectContaining({cwd: repository, silent: true})
+        )
+      }
+    })
   })
 
   describe('setupNpmPublish', () => {
@@ -257,6 +295,12 @@ email = test@example.com # more comments
         true
       )
 
+      const mockSetSecret = mocked(setSecret)
+      expect(mockSetSecret).toHaveBeenCalledWith(githubToken)
+      expect(mockSetSecret).toHaveBeenCalledWith(
+        Buffer.from(`x-access-token:${githubToken}`).toString('base64')
+      )
+
       const mockExec = mocked(exec)
       expect(mockExec.mock.calls.length).toEqual(6)
 
@@ -270,7 +314,7 @@ email = test@example.com # more comments
           'registry',
           'https://artifactor.ee/registry'
         ],
-        expect.objectContaining({cwd: repository})
+        expect.objectContaining({cwd: repository, silent: true})
       ])
       expect(mockExec.mock.calls[1]).toEqual([
         'git',
@@ -287,7 +331,7 @@ email = test@example.com # more comments
       expect(mockExec.mock.calls[4]).toEqual([
         'git',
         ['config', '--get', 'http.https://github.com/.extraheader'],
-        expect.objectContaining({ignoreReturnCode: true})
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
       ])
       expect(mockExec.mock.calls[5]).toEqual([
         'git',
@@ -295,7 +339,8 @@ email = test@example.com # more comments
           'config',
           'http.https://github.com/.extraheader',
           `AUTHORIZATION: ${authHeader(githubToken)}`
-        ]
+        ],
+        expect.objectContaining({silent: true})
       ])
     })
 
@@ -309,13 +354,30 @@ email = test@example.com # more comments
       // `git config --get` exits 0 when the header exists in any config scope
       mockExec.mockResolvedValue(0)
 
+      const githubToken = 'definitely a github token'
       await setupNpmPublish(
         'user@example.com',
         'Example User',
-        'definitely a github token',
+        githubToken,
         null,
         '.npmrc',
         true
+      )
+
+      const mockSetSecret = mocked(setSecret)
+      expect(mockSetSecret).toHaveBeenCalledWith(githubToken)
+      expect(mockSetSecret).toHaveBeenCalledWith(
+        Buffer.from(`x-access-token:${githubToken}`).toString('base64')
+      )
+
+      const getCall = mockExec.mock.calls.find(
+        ([, args]) =>
+          args?.[0] === 'config' &&
+          args?.[1] === '--get' &&
+          args?.[2] === 'http.https://github.com/.extraheader'
+      )
+      expect(getCall?.[2]).toEqual(
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
       )
 
       const configKeys = mockExec.mock.calls
@@ -362,7 +424,7 @@ email = test@example.com # more comments
       expect(mockExec.mock.calls[3]).toEqual([
         'git',
         ['config', '--get', 'http.https://github.com/.extraheader'],
-        expect.objectContaining({ignoreReturnCode: true})
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
       ])
       expect(mockExec.mock.calls[4]).toEqual([
         'git',
@@ -370,7 +432,8 @@ email = test@example.com # more comments
           'config',
           'http.https://github.com/.extraheader',
           `AUTHORIZATION: ${authHeader(githubToken)}`
-        ]
+        ],
+        expect.objectContaining({silent: true})
       ])
     })
 
@@ -407,7 +470,7 @@ email = test@example.com # more comments
           'registry',
           'https://artifactor.ee/registry'
         ],
-        expect.objectContaining({cwd: repository})
+        expect.objectContaining({cwd: repository, silent: true})
       ])
       expect(mockExec.mock.calls[1]).toEqual([
         'git',
@@ -446,7 +509,7 @@ email = test@example.com # more comments
           'email',
           'somename@example.com'
         ],
-        expect.objectContaining({cwd: repository})
+        expect.objectContaining({cwd: repository, silent: true})
       ])
     })
 
@@ -487,7 +550,7 @@ email = test@example.com # more comments
           'registry',
           'https://artifactor.ee/registry'
         ],
-        expect.objectContaining({cwd: npmrcDirectory})
+        expect.objectContaining({cwd: npmrcDirectory, silent: true})
       ])
       expect(mockExec.mock.calls[1]).toEqual([
         'git',
@@ -504,7 +567,7 @@ email = test@example.com # more comments
       expect(mockExec.mock.calls[4]).toEqual([
         'git',
         ['config', '--get', 'http.https://github.com/.extraheader'],
-        expect.objectContaining({ignoreReturnCode: true})
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
       ])
       expect(mockExec.mock.calls[5]).toEqual([
         'git',
@@ -512,7 +575,8 @@ email = test@example.com # more comments
           'config',
           'http.https://github.com/.extraheader',
           `AUTHORIZATION: ${authHeader(githubToken)}`
-        ]
+        ],
+        expect.objectContaining({silent: true})
       ])
     })
   })
