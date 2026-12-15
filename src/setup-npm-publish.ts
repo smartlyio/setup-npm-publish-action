@@ -5,9 +5,14 @@ import * as path from 'path'
 import {constants, promises as fs} from 'fs'
 
 const GIT_EXTRAHEADER_KEY = 'http.https://github.com/.extraheader'
+const SENSITIVE_NPM_KEY = /(^|:)(_?authToken|_?auth|_?password|otp)$/i
+
+function encodeGitBasicCredential(githubToken: string): string {
+  return Buffer.from(`x-access-token:${githubToken}`).toString('base64')
+}
 
 export function authHeader(githubToken: string): string {
-  return `basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`
+  return `basic ${encodeGitBasicCredential(githubToken)}`
 }
 
 export async function npmSet(
@@ -15,7 +20,11 @@ export async function npmSet(
   key: string,
   value: string
 ): Promise<void> {
-  const options = {cwd}
+  const trimmedValue = value.trim()
+  if (trimmedValue && SENSITIVE_NPM_KEY.test(key.trim())) {
+    core.setSecret(trimmedValue)
+  }
+  const options = {cwd, silent: true}
 
   await exec.exec(
     'npm',
@@ -65,6 +74,11 @@ export async function setupNpmPublish(
   npmrcPath: string,
   npmrcDidExist: boolean
 ): Promise<void> {
+  if (githubToken) {
+    core.setSecret(githubToken)
+    core.setSecret(encodeGitBasicCredential(githubToken))
+  }
+
   await updateNpmrc(npmrcPath, token)
 
   core.info(`Marking ${npmrcPath} as unmodified to avoid committing the keys`)
@@ -90,7 +104,8 @@ export async function setupNpmPublish(
     // Git sends every value, so a second Authorization header makes GitHub reject the push with 400.
     const headerExists =
       (await exec.exec('git', ['config', '--get', GIT_EXTRAHEADER_KEY], {
-        ignoreReturnCode: true
+        ignoreReturnCode: true,
+        silent: true
       })) === 0
     if (headerExists) {
       core.info(
@@ -98,15 +113,35 @@ export async function setupNpmPublish(
       )
     } else {
       core.info('Setting up git config for token authentication')
-      await exec.exec('git', [
-        'config',
-        GIT_EXTRAHEADER_KEY,
-        `AUTHORIZATION: ${authHeader(githubToken)}`
-      ])
+      await exec.exec(
+        'git',
+        [
+          'config',
+          GIT_EXTRAHEADER_KEY,
+          `AUTHORIZATION: ${authHeader(githubToken)}`
+        ],
+        {silent: true}
+      )
     }
   } else {
     core.saveState('skipGitToken', 'true')
     core.info('skipping git setup: GITHUB_TOKEN not provided')
+  }
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath, constants.F_OK)
+    return true
+  } catch (error) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      (error as {code?: unknown}).code === 'ENOENT'
+    ) {
+      return false
+    }
+    throw error
   }
 }
 
@@ -115,8 +150,7 @@ export async function cleanupNpmPublish(
   npmrcInGitExcluded: boolean
 ): Promise<void> {
   const gitTokenSkipped = core.getState('skipGitToken') === 'true'
-
-  core.info('Shredding files containing secrets')
+  const errors: Error[] = []
 
   let isGitRepo = true
   try {
@@ -125,21 +159,58 @@ export async function cleanupNpmPublish(
     isGitRepo = false
   }
 
-  if (npmrcInGitExcluded || !isGitRepo) {
-    await exec.exec('shred', ['-zfu', npmrcPath])
-  } else {
-    await exec.exec('shred', ['-zf', npmrcPath])
-    await exec.exec('git', ['update-index', '--no-assume-unchanged', npmrcPath])
-    await exec.exec('git', ['checkout', '--', npmrcPath])
-  }
-
   if (isGitRepo && !gitTokenSkipped) {
     core.info('Unsetting git config')
-    await exec.exec('git', ['config', '--unset', 'user.email'])
-    await exec.exec('git', ['config', '--unset', 'user.name'])
-    // Ignore the exit code: nothing to unset when the header came from actions/checkout
-    await exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
-      ignoreReturnCode: true
-    })
+    try {
+      // Ignore the exit code: nothing to unset when the header came from actions/checkout
+      await exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
+        ignoreReturnCode: true,
+        silent: true
+      })
+      await exec.exec('git', ['config', '--unset', 'user.email'], {
+        ignoreReturnCode: true,
+        silent: true
+      })
+      await exec.exec('git', ['config', '--unset', 'user.name'], {
+        ignoreReturnCode: true,
+        silent: true
+      })
+    } catch (error) {
+      errors.push(error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+
+  core.info('Shredding files containing secrets')
+  try {
+    const npmrcExists = await fileExists(npmrcPath)
+
+    if (npmrcInGitExcluded || !isGitRepo) {
+      if (npmrcExists) {
+        await exec.exec('shred', ['-zfu', npmrcPath])
+      } else {
+        core.info(`${npmrcPath} does not exist; skipping shred`)
+      }
+    } else {
+      if (npmrcExists) {
+        await exec.exec('shred', ['-zf', npmrcPath])
+      } else {
+        core.info(`${npmrcPath} does not exist; skipping shred`)
+      }
+      await exec.exec('git', [
+        'update-index',
+        '--no-assume-unchanged',
+        npmrcPath
+      ])
+      await exec.exec('git', ['checkout', '--', npmrcPath])
+    }
+  } catch (error) {
+    errors.push(error instanceof Error ? error : new Error(String(error)))
+  }
+
+  if (errors.length === 1) {
+    throw errors[0]
+  }
+  if (errors.length > 1) {
+    throw new Error(errors.map(error => error.message).join('; '))
   }
 }
