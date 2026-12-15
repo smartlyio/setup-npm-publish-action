@@ -129,13 +129,28 @@ export async function setupNpmPublish(
   }
 }
 
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath, constants.F_OK)
+    return true
+  } catch (error) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      (error as {code?: unknown}).code === 'ENOENT'
+    ) {
+      return false
+    }
+    throw error
+  }
+}
+
 export async function cleanupNpmPublish(
   npmrcPath: string,
   npmrcInGitExcluded: boolean
 ): Promise<void> {
   const gitTokenSkipped = core.getState('skipGitToken') === 'true'
-
-  core.info('Shredding files containing secrets')
+  const errors: Error[] = []
 
   let isGitRepo = true
   try {
@@ -144,21 +159,58 @@ export async function cleanupNpmPublish(
     isGitRepo = false
   }
 
-  if (npmrcInGitExcluded || !isGitRepo) {
-    await exec.exec('shred', ['-zfu', npmrcPath])
-  } else {
-    await exec.exec('shred', ['-zf', npmrcPath])
-    await exec.exec('git', ['update-index', '--no-assume-unchanged', npmrcPath])
-    await exec.exec('git', ['checkout', '--', npmrcPath])
-  }
-
   if (isGitRepo && !gitTokenSkipped) {
     core.info('Unsetting git config')
-    await exec.exec('git', ['config', '--unset', 'user.email'])
-    await exec.exec('git', ['config', '--unset', 'user.name'])
-    // Ignore the exit code: nothing to unset when the header came from actions/checkout
-    await exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
-      ignoreReturnCode: true
-    })
+    try {
+      // Ignore the exit code: nothing to unset when the header came from actions/checkout
+      await exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
+        ignoreReturnCode: true,
+        silent: true
+      })
+      await exec.exec('git', ['config', '--unset', 'user.email'], {
+        ignoreReturnCode: true,
+        silent: true
+      })
+      await exec.exec('git', ['config', '--unset', 'user.name'], {
+        ignoreReturnCode: true,
+        silent: true
+      })
+    } catch (error) {
+      errors.push(error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+
+  core.info('Shredding files containing secrets')
+  try {
+    const npmrcExists = await fileExists(npmrcPath)
+
+    if (npmrcInGitExcluded || !isGitRepo) {
+      if (npmrcExists) {
+        await exec.exec('shred', ['-zfu', npmrcPath])
+      } else {
+        core.info(`${npmrcPath} does not exist; skipping shred`)
+      }
+    } else {
+      if (npmrcExists) {
+        await exec.exec('shred', ['-zf', npmrcPath])
+      } else {
+        core.info(`${npmrcPath} does not exist; skipping shred`)
+      }
+      await exec.exec('git', [
+        'update-index',
+        '--no-assume-unchanged',
+        npmrcPath
+      ])
+      await exec.exec('git', ['checkout', '--', npmrcPath])
+    }
+  } catch (error) {
+    errors.push(error instanceof Error ? error : new Error(String(error)))
+  }
+
+  if (errors.length === 1) {
+    throw errors[0]
+  }
+  if (errors.length > 1) {
+    throw new Error(errors.map(error => error.message).join('; '))
   }
 }

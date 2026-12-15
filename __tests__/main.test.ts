@@ -583,6 +583,8 @@ otp = 123456
 
   describe('cleanupNpmPublish', () => {
     test('with github token', async () => {
+      await fs.writeFile('.npmrc', '')
+
       await cleanupNpmPublish('.npmrc', false)
 
       const mockGetState = mocked(getState)
@@ -595,33 +597,36 @@ otp = 123456
         'git',
         ['rev-parse', '--is-inside-work-tree']
       ])
-      expect(mockExec.mock.calls[1]).toEqual(['shred', ['-zf', '.npmrc']])
+      expect(mockExec.mock.calls[1]).toEqual([
+        'git',
+        ['config', '--unset', 'http.https://github.com/.extraheader'],
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
+      ])
       expect(mockExec.mock.calls[2]).toEqual([
         'git',
-        ['update-index', '--no-assume-unchanged', '.npmrc']
+        ['config', '--unset', 'user.email'],
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
       ])
       expect(mockExec.mock.calls[3]).toEqual([
         'git',
-        ['checkout', '--', '.npmrc']
+        ['config', '--unset', 'user.name'],
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
       ])
-      expect(mockExec.mock.calls[4]).toEqual([
-        'git',
-        ['config', '--unset', 'user.email']
-      ])
+      expect(mockExec.mock.calls[4]).toEqual(['shred', ['-zf', '.npmrc']])
       expect(mockExec.mock.calls[5]).toEqual([
         'git',
-        ['config', '--unset', 'user.name']
+        ['update-index', '--no-assume-unchanged', '.npmrc']
       ])
       expect(mockExec.mock.calls[6]).toEqual([
         'git',
-        ['config', '--unset', 'http.https://github.com/.extraheader'],
-        expect.objectContaining({ignoreReturnCode: true})
+        ['checkout', '--', '.npmrc']
       ])
     })
 
     test('without github token', async () => {
       const mockGetState = mocked(getState)
       mockGetState.mockReturnValue('true')
+      await fs.writeFile('.npmrc', '')
 
       await cleanupNpmPublish('.npmrc', false)
 
@@ -649,6 +654,8 @@ otp = 123456
       const mockGetState = mocked(getState)
       mockGetState.mockReturnValue('true')
       const npmrcPath = 'testdir/.npmrc'
+      await fs.mkdir('testdir', {recursive: true})
+      await fs.writeFile(npmrcPath, '')
 
       await cleanupNpmPublish(npmrcPath, false)
 
@@ -675,6 +682,7 @@ otp = 123456
     test('without .npmrc', async () => {
       const mockGetState = mocked(getState)
       mockGetState.mockReturnValue('true')
+      await fs.writeFile('.npmrc', '')
 
       await cleanupNpmPublish('.npmrc', true)
 
@@ -688,6 +696,148 @@ otp = 123456
         ['rev-parse', '--is-inside-work-tree']
       ])
       expect(mockExec.mock.calls[1]).toEqual(['shred', ['-zfu', '.npmrc']])
+    })
+
+    test('skips shred and cleans git config when excluded .npmrc is missing', async () => {
+      await cleanupNpmPublish('.npmrc', true)
+
+      const mockExec = mocked(exec)
+      expect(mockExec.mock.calls).toEqual([
+        ['git', ['rev-parse', '--is-inside-work-tree']],
+        [
+          'git',
+          ['config', '--unset', 'http.https://github.com/.extraheader'],
+          expect.objectContaining({ignoreReturnCode: true, silent: true})
+        ],
+        [
+          'git',
+          ['config', '--unset', 'user.email'],
+          expect.objectContaining({ignoreReturnCode: true, silent: true})
+        ],
+        [
+          'git',
+          ['config', '--unset', 'user.name'],
+          expect.objectContaining({ignoreReturnCode: true, silent: true})
+        ]
+      ])
+    })
+
+    test('skips shred, cleans git config, and restores tracked .npmrc when missing', async () => {
+      await cleanupNpmPublish('.npmrc', false)
+
+      const mockExec = mocked(exec)
+      expect(mockExec.mock.calls).toEqual([
+        ['git', ['rev-parse', '--is-inside-work-tree']],
+        [
+          'git',
+          ['config', '--unset', 'http.https://github.com/.extraheader'],
+          expect.objectContaining({ignoreReturnCode: true, silent: true})
+        ],
+        [
+          'git',
+          ['config', '--unset', 'user.email'],
+          expect.objectContaining({ignoreReturnCode: true, silent: true})
+        ],
+        [
+          'git',
+          ['config', '--unset', 'user.name'],
+          expect.objectContaining({ignoreReturnCode: true, silent: true})
+        ],
+        ['git', ['update-index', '--no-assume-unchanged', '.npmrc']],
+        ['git', ['checkout', '--', '.npmrc']]
+      ])
+    })
+
+    test('unsets git config before failing when shred fails', async () => {
+      await fs.writeFile('.npmrc', '')
+
+      const mockExec = mocked(exec)
+      mockExec.mockImplementation(async cmd => {
+        if (cmd === 'shred') {
+          throw new Error('shred failed')
+        }
+        return 0
+      })
+
+      await expect(cleanupNpmPublish('.npmrc', true)).rejects.toThrow(
+        'shred failed'
+      )
+
+      expect(mockExec.mock.calls).toContainEqual([
+        'git',
+        ['config', '--unset', 'http.https://github.com/.extraheader'],
+        expect.objectContaining({ignoreReturnCode: true, silent: true})
+      ])
+    })
+
+    test('still shreds .npmrc when git config cleanup throws', async () => {
+      await fs.writeFile('.npmrc', '')
+
+      const mockExec = mocked(exec)
+      mockExec.mockImplementation(async (cmd, args) => {
+        if (cmd === 'git' && args?.[0] === 'config') {
+          throw new Error('git config failed')
+        }
+        return 0
+      })
+
+      await expect(cleanupNpmPublish('.npmrc', true)).rejects.toThrow(
+        'git config failed'
+      )
+
+      expect(mockExec.mock.calls).toContainEqual(['shred', ['-zfu', '.npmrc']])
+    })
+
+    test('removes git extraheader in real git repo when .npmrc is missing and user config already unset', async () => {
+      const repository = path.join(runnerTempDir as string, 'repo')
+      await fs.mkdir(repository, {recursive: true})
+      process.chdir(repository)
+
+      const mockExec = mocked(exec)
+      mockExec.mockImplementation(async (cmd, args, options) => {
+        return await actualExec(cmd, args, options)
+      })
+
+      await actualExec('git', ['init'], {silent: true})
+      await actualExec('git', ['config', 'user.email', 'init@example.com'], {
+        silent: true
+      })
+      await actualExec('git', ['config', 'user.name', 'Init User'], {
+        silent: true
+      })
+      await fs.writeFile('.npmrc', 'registry = https://registry.npmjs.org/\n')
+      await actualExec('git', ['add', '.npmrc'], {silent: true})
+      await actualExec('git', ['commit', '-m', 'add npmrc'], {silent: true})
+
+      await setupNpmPublish(
+        'bot@example.com',
+        'Bot User',
+        'secret-gh-token',
+        null,
+        '.npmrc',
+        true
+      )
+
+      // Simulate intermediate step deleting .npmrc and unsetting user.email/user.name
+      await fs.unlink('.npmrc')
+      await actualExec('git', ['config', '--unset', 'user.email'], {
+        silent: true
+      })
+      await actualExec('git', ['config', '--unset', 'user.name'], {
+        silent: true
+      })
+
+      await cleanupNpmPublish('.npmrc', false)
+
+      const headerExitCode = await actualExec(
+        'git',
+        ['config', '--get', 'http.https://github.com/.extraheader'],
+        {ignoreReturnCode: true, silent: true}
+      )
+      expect(headerExitCode).not.toEqual(0)
+
+      const restoredNpmrc = await fs.readFile('.npmrc', 'utf-8')
+      expect(restoredNpmrc).toEqual('registry = https://registry.npmjs.org/\n')
     })
   })
 })
