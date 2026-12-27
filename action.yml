@@ -14,6 +14,6 @@ inputs:
     required: false
     default: '.npmrc'
 runs:
-  using: "node24"
+  using: "node26"
   main: "dist/index.js"
   post: "dist/index.js"
