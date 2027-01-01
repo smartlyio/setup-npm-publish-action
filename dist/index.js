@@ -136,13 +136,21 @@ const exec = __importStar(__nccwpck_require__(1514));
 const path = __importStar(__nccwpck_require__(1017));
 const fs_1 = __nccwpck_require__(7147);
 const GIT_EXTRAHEADER_KEY = 'http.https://github.com/.extraheader';
+const SENSITIVE_NPM_KEY = /(^|:)(_?authToken|_?auth|_?password|otp)$/i;
+function encodeGitBasicCredential(githubToken) {
+    return Buffer.from(`x-access-token:${githubToken}`).toString('base64');
+}
 function authHeader(githubToken) {
-    return `basic ${Buffer.from(`x-access-token:${githubToken}`).toString('base64')}`;
+    return `basic ${encodeGitBasicCredential(githubToken)}`;
 }
 exports.authHeader = authHeader;
 function npmSet(cwd, key, value) {
     return __awaiter(this, void 0, void 0, function* () {
-        const options = { cwd };
+        const trimmedValue = value.trim();
+        if (trimmedValue && SENSITIVE_NPM_KEY.test(key.trim())) {
+            core.setSecret(trimmedValue);
+        }
+        const options = { cwd, silent: true };
         yield exec.exec('npm', ['config', 'set', '--location', 'project', key, value], options);
     });
 }
@@ -176,6 +184,10 @@ function updateNpmrc(npmrcPath, contents) {
 exports.updateNpmrc = updateNpmrc;
 function setupNpmPublish(email, username, githubToken, token, npmrcPath, npmrcDidExist) {
     return __awaiter(this, void 0, void 0, function* () {
+        if (githubToken) {
+            core.setSecret(githubToken);
+            core.setSecret(encodeGitBasicCredential(githubToken));
+        }
         yield updateNpmrc(npmrcPath, token);
         core.info(`Marking ${npmrcPath} as unmodified to avoid committing the keys`);
         if (npmrcDidExist) {
@@ -199,7 +211,8 @@ function setupNpmPublish(email, username, githubToken, token, npmrcPath, npmrcDi
             // actions/checkout already persists its own extraheader in an included config file.
             // Git sends every value, so a second Authorization header makes GitHub reject the push with 400.
             const headerExists = (yield exec.exec('git', ['config', '--get', GIT_EXTRAHEADER_KEY], {
-                ignoreReturnCode: true
+                ignoreReturnCode: true,
+                silent: true
             })) === 0;
             if (headerExists) {
                 core.info('git extraheader already set (e.g. by actions/checkout); not adding another');
@@ -210,7 +223,7 @@ function setupNpmPublish(email, username, githubToken, token, npmrcPath, npmrcDi
                     'config',
                     GIT_EXTRAHEADER_KEY,
                     `AUTHORIZATION: ${authHeader(githubToken)}`
-                ]);
+                ], { silent: true });
             }
         }
         else {
@@ -220,10 +233,26 @@ function setupNpmPublish(email, username, githubToken, token, npmrcPath, npmrcDi
     });
 }
 exports.setupNpmPublish = setupNpmPublish;
+function fileExists(filePath) {
+    return __awaiter(this, void 0, void 0, function* () {
+        try {
+            yield fs_1.promises.access(filePath, fs_1.constants.F_OK);
+            return true;
+        }
+        catch (error) {
+            if (typeof error === 'object' &&
+                error !== null &&
+                error.code === 'ENOENT') {
+                return false;
+            }
+            throw error;
+        }
+    });
+}
 function cleanupNpmPublish(npmrcPath, npmrcInGitExcluded) {
     return __awaiter(this, void 0, void 0, function* () {
         const gitTokenSkipped = core.getState('skipGitToken') === 'true';
-        core.info('Shredding files containing secrets');
+        const errors = [];
         let isGitRepo = true;
         try {
             yield exec.exec('git', ['rev-parse', '--is-inside-work-tree']);
@@ -231,22 +260,61 @@ function cleanupNpmPublish(npmrcPath, npmrcInGitExcluded) {
         catch (_a) {
             isGitRepo = false;
         }
-        if (npmrcInGitExcluded || !isGitRepo) {
-            yield exec.exec('shred', ['-zfu', npmrcPath]);
-        }
-        else {
-            yield exec.exec('shred', ['-zf', npmrcPath]);
-            yield exec.exec('git', ['update-index', '--no-assume-unchanged', npmrcPath]);
-            yield exec.exec('git', ['checkout', '--', npmrcPath]);
-        }
         if (isGitRepo && !gitTokenSkipped) {
             core.info('Unsetting git config');
-            yield exec.exec('git', ['config', '--unset', 'user.email']);
-            yield exec.exec('git', ['config', '--unset', 'user.name']);
-            // Ignore the exit code: nothing to unset when the header came from actions/checkout
-            yield exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
-                ignoreReturnCode: true
-            });
+            try {
+                // Ignore the exit code: nothing to unset when the header came from actions/checkout
+                yield exec.exec('git', ['config', '--unset', GIT_EXTRAHEADER_KEY], {
+                    ignoreReturnCode: true,
+                    silent: true
+                });
+                yield exec.exec('git', ['config', '--unset', 'user.email'], {
+                    ignoreReturnCode: true,
+                    silent: true
+                });
+                yield exec.exec('git', ['config', '--unset', 'user.name'], {
+                    ignoreReturnCode: true,
+                    silent: true
+                });
+            }
+            catch (error) {
+                errors.push(error instanceof Error ? error : new Error(String(error)));
+            }
+        }
+        core.info('Shredding files containing secrets');
+        try {
+            const npmrcExists = yield fileExists(npmrcPath);
+            if (npmrcInGitExcluded || !isGitRepo) {
+                if (npmrcExists) {
+                    yield exec.exec('shred', ['-zfu', npmrcPath]);
+                }
+                else {
+                    core.info(`${npmrcPath} does not exist; skipping shred`);
+                }
+            }
+            else {
+                if (npmrcExists) {
+                    yield exec.exec('shred', ['-zf', npmrcPath]);
+                }
+                else {
+                    core.info(`${npmrcPath} does not exist; skipping shred`);
+                }
+                yield exec.exec('git', [
+                    'update-index',
+                    '--no-assume-unchanged',
+                    npmrcPath
+                ]);
+                yield exec.exec('git', ['checkout', '--', npmrcPath]);
+            }
+        }
+        catch (error) {
+            errors.push(error instanceof Error ? error : new Error(String(error)));
+        }
+        if (errors.length === 1) {
+            throw errors[0];
+        }
+        if (errors.length > 1) {
+            throw new Error(errors.map(error => error.message).join('; '));
         }
     });
 }
